@@ -40,6 +40,8 @@ class SpacePacketFramerDeframer(FramerDeframer):
         self.apid_to_sequence_count_map = dict()
         for key in self.apid_obj.keys():
             self.apid_to_sequence_count_map[key] = 0
+        # Map APID to the next sequence count expected on downlink, kept apart from the uplink counts above
+        self.apid_to_expected_sequence_count_map = dict()
 
     def frame(self, data):
         """Frame the supplied data in Space Packet"""
@@ -78,16 +80,18 @@ class SpacePacketFramerDeframer(FramerDeframer):
         if len(data) != sp_header.packet_len:
             return None, b"", bytes(data)
         # Check sequence count and warn if not expected value (don't drop the packet)
-        expected_sequence_count = self.get_sequence_count(sp_header.apid)
+        expected_sequence_count = self.apid_to_expected_sequence_count_map.get(
+            sp_header.apid, 0
+        )
         if sp_header.seq_count != expected_sequence_count:
             LOGGER.warning(
                 f"APID {sp_header.apid} received sequence count: {sp_header.seq_count}"
                 f" (expected: {expected_sequence_count})"
             )
-            # Set the sequence count to the next expected value (consider missing packets have been lost)
-            self.apid_to_sequence_count_map[sp_header.apid] = (
-                sp_header.seq_count + 1
-            )
+        # Expect the count after the received one (on a mismatch, consider missing packets have been lost)
+        self.apid_to_expected_sequence_count_map[sp_header.apid] = (
+            sp_header.seq_count + 1
+        ) % self.SEQUENCE_COUNT_MAXIMUM
         deframed = struct.unpack_from(
             # data_len is number of bytes minus 1 per SpacePacket spec
             f">{sp_header.data_len + 1}s",
@@ -98,9 +102,10 @@ class SpacePacketFramerDeframer(FramerDeframer):
         return deframed, b"", discarded
 
     def get_sequence_count(self, apid: int):
-        """Get the sequence number and increment
+        """Get the uplink sequence number and increment
 
         This function will return the current sequence number and then increment the sequence number for the next round.
+        Only uplink framing uses these counts; downlink counts are checked against their own expected values.
         Should an APID not be registered already, it will be initialized to 0.
 
         Return:
