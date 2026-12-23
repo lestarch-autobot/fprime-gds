@@ -99,6 +99,39 @@ def test_deframe_sequence_count_warning(framer_deframer, caplog):
         assert framer_deframer.deframe(make_space_packet(0x100, 4, b"c"))[0] == b"c"
         assert len(caplog.records) == 1
 
+def test_deframe_sequence_count_wraps(framer_deframer, caplog):
+    """Test that the expected downlink count wraps to 0 after 16383, also after a gap."""
+    with caplog.at_level(logging.WARNING, logger="framing"):
+        framer_deframer.deframe(make_space_packet(0x100, 16383, b"a"))
+        assert len(caplog.records) == 1
+        framer_deframer.deframe(make_space_packet(0x100, 0, b"b"))
+        assert len(caplog.records) == 1
+
+def _frame_sequence_count(framer_deframer, apid_name):
+    """Frame one uplink packet on the named APID and return its sequence count."""
+    descriptor = ConfigManager().get_type("ComCfg.Apid")(apid_name)
+    framed = framer_deframer.frame(descriptor.serialize() + b"uplink")
+    return SpacePacketHeader.unpack(framed).seq_count
+
+def test_uplink_and_downlink_counts_independent(framer_deframer, caplog):
+    """Test that uplink and downlink on one APID neither disturb the other's sequence counts."""
+    apid_name = "FW_PACKET_FILE"
+    apid = ConfigManager().get_type("ComCfg.Apid")(apid_name).numeric_value
+    with caplog.at_level(logging.WARNING, logger="framing"):
+        for count in range(5):
+            # Downlink is consecutive, so no warning despite the interleaved uplink
+            assert framer_deframer.deframe(make_space_packet(apid, count, b"down"))[0] == b"down"
+            # Uplink is consecutive despite the interleaved downlink
+            assert _frame_sequence_count(framer_deframer, apid_name) == count
+        assert len(caplog.records) == 0
+        # A downlink gap warns and resynchronizes downlink only
+        framer_deframer.deframe(make_space_packet(apid, 100, b"down"))
+        assert len(caplog.records) == 1
+        assert caplog.records[0].getMessage() == f"APID {apid} received sequence count: 100 (expected: 5)"
+        assert _frame_sequence_count(framer_deframer, apid_name) == 5
+        framer_deframer.deframe(make_space_packet(apid, 101, b"down"))
+        assert len(caplog.records) == 1
+
 def test_chain_deframe_valid_packet(chain):
     """Test the raw-space-packet chain deframing a packet surrounded by garbage."""
     payload = b"0123456789"
