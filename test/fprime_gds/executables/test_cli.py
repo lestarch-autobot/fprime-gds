@@ -342,6 +342,12 @@ class TestDeploymentDetection(unittest.TestCase):
         (path / "bin" / "App").write_bytes(app)
         return path
 
+    @staticmethod
+    def register_deployment(directory, arguments="SOURCES Main.cpp"):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "CMakeLists.txt").write_text(f"register_fprime_deployment(\n    {arguments}\n)\n")
+        return directory
+
     def detect(self, directory, parser=DetectionParser, **arguments):
         """Run the parser in directory, returning the handled arguments and what was printed"""
         directory.mkdir(parents=True, exist_ok=True)
@@ -439,6 +445,60 @@ class TestDeploymentDetection(unittest.TestCase):
         self.assertEqual(self.detect(flight_project)[0].deployment, flight)
         self.assertEqual(self.detect(sim_project)[0].deployment, sim)
         self.assertEqual(self.detect(sim_project / "Top")[0].deployment, sim)
+
+    def test_nested_deployment_is_named_after_its_path(self):
+        nested = self.make_deployment(self.artifacts / self.HOST / "Deployments_NestedSim")
+        directory = self.register_deployment(self.project / "Deployments" / "NestedSim")
+        args, _ = self.detect(directory)
+        self.assertEqual(args.deployment, nested)
+        args, _ = self.detect(directory, BinaryDeployment)
+        self.assertEqual(args.app, nested / "bin" / "App")
+
+    def test_nested_cross_compiled_deployment_is_found(self):
+        self.make_deployment(self.artifacts / self.HOST / "Deployments_NestedSim")
+        flight = self.make_deployment(self.artifacts / "aarch64-linux" / "Deployments_Flight", self.CROSS_ELF)
+        directory = self.register_deployment(self.project / "Deployments" / "Flight")
+        args, output = self.detect(directory)
+        self.assertEqual(args.deployment, flight)
+        self.assertIn("aarch64-linux", output)
+        self.assert_detection_fails(directory, flight, "--no-app", parser=BinaryDeployment)
+
+    def test_nested_deployment_is_preferred_to_top_level_of_same_folder_name(self):
+        top = self.make_deployment(self.artifacts / self.HOST / "Flight")
+        nested = self.make_deployment(self.artifacts / "aarch64-linux" / "Deployments_Flight")
+        self.assertEqual(self.detect(self.project / "Deployments" / "Flight")[0].deployment, nested)
+        self.assertEqual(self.detect(self.project / "Flight")[0].deployment, top)
+
+    def test_nested_deployment_is_named_from_the_nearest_build_root(self):
+        library = self.project / "lib" / "mission"
+        (self.project / "settings.ini").write_text("[fprime]\nframework_path: .\nlibrary_locations: lib/mission\n")
+        directory = self.register_deployment(library / "Deployments" / "Flight")
+        self.make_deployment(self.artifacts / self.HOST / "lib_mission_Deployments_Flight")
+        flight = self.make_deployment(self.artifacts / self.HOST / "Deployments_Flight")
+        self.assertEqual(self.detect(directory)[0].deployment, flight)
+
+    def test_explicitly_named_deployment_is_found(self):
+        self.make_deployment(self.artifacts / self.HOST / "Deployments_Flight")
+        named = self.make_deployment(self.artifacts / "aarch64-linux" / "MyName")
+        directory = self.register_deployment(self.project / "Deployments" / "Flight", "MyName SOURCES Main.cpp")
+        self.assertEqual(self.detect(directory)[0].deployment, named)
+
+    def test_explicitly_named_unbuilt_deployment_fails(self):
+        other = self.make_deployment(self.artifacts / self.HOST / "Flight")
+        directory = self.register_deployment(self.project / "Flight", "MyName SOURCES Main.cpp")
+        self.assert_detection_fails(directory, "'MyName'", other, "--deployment")
+
+    def test_undeterminable_name_uses_single_deployment_and_reports_it(self):
+        sim = self.make_deployment(self.artifacts / self.HOST / "SimDeployment")
+        directory = self.register_deployment(self.project / "Flight", "${DEPLOYMENT_NAME} SOURCES Main.cpp")
+        args, output = self.detect(directory)
+        self.assertEqual(args.deployment, sim)
+        self.assertIn(f"Using {sim}", output)
+
+    def test_nested_unbuilt_deployment_fails_naming_what_was_looked_for(self):
+        sim = self.make_deployment(self.artifacts / self.HOST / "Deployments_NestedSim")
+        directory = self.register_deployment(self.project / "Deployments" / "New")
+        self.assert_detection_fails(directory, "'Deployments_New', 'New'", sim, "--deployment")
 
     def test_app_of_detected_cross_compiled_deployment_is_not_run(self):
         flight = self.make_deployment(self.artifacts / "aarch64-linux" / "FlightDeployment", self.CROSS_ELF)

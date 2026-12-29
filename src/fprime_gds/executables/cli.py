@@ -32,7 +32,7 @@ from fprime_gds.common.communication.adapters.ip import check_port
 from fprime_gds.common.models.dictionaries import Dictionaries
 from fprime_gds.common.pipeline.standard import StandardPipeline
 from fprime_gds.common.utils.config_manager import ConfigManager
-from fprime_gds.executables.utils import find_app, find_dict, get_artifacts_root
+from fprime_gds.executables.utils import find_app, find_dict, get_artifacts_root, get_deployment_names
 from fprime_gds.plugin.definitions import PluginType
 from fprime_gds.plugin.system import Plugins, PluginsNotLoadedException
 
@@ -580,14 +580,20 @@ class DetectionParser(ParserBase):
         args.deployment_detected = True
         artifacts_root = get_artifacts_root()
         detected_toolchain = artifacts_root / platform.system()
-        name = Path.cwd().name
-        # Deployments named after the current directory: host platform first, then the others by name
+        # A deployment registered in a directory other than the project root must not fall back to another deployment
+        registered = self.registers_deployment(Path.cwd())
+        names = get_deployment_names(Path.cwd())
+        # Deployments named for the current directory: host platform first, then the others by name
         platforms = [detected_toolchain]
         if artifacts_root.is_dir():
             platforms += sorted(
                 child for child in artifacts_root.iterdir() if child.is_dir() and child != detected_toolchain
             )
-        matches = [path / name for path in platforms if (path / name).is_dir()]
+        name, matches = Path.cwd().name, []
+        for name in names:
+            matches = [path / name for path in platforms if (path / name).is_dir()]
+            if matches:
+                break
         if matches and (len(matches) == 1 or matches[0].parent == detected_toolchain):
             args.deployment = matches[0]
             if len(matches) > 1:
@@ -621,18 +627,20 @@ class DetectionParser(ParserBase):
         elif len(child_directories) > 1:
             msg = f"Multiple deployments found in {detected_toolchain}. Choose using: --deployment"
             raise Exception(msg)
-        # Another deployment's directory must not silently fall back to the only deployment built
-        if self.is_unbuilt_deployment(Path.cwd()):
+        if registered and names:
+            looked_for = ", ".join(f"'{name}'" for name in names)
             msg = (
-                f"No deployment named '{name}' found in {artifacts_root}. Found: {child_directories[0]}. "
-                f"Build '{name}' or choose a deployment using: --deployment <path>"
+                f"No deployment named {looked_for} found in {artifacts_root}. Found: {child_directories[0]}. "
+                "Build this deployment or choose a deployment using: --deployment <path>"
             )
             raise Exception(msg)
         args.deployment = child_directories[0]
+        if registered:
+            print(f"[INFO] Deployment name could not be determined from CMakeLists.txt. Using {args.deployment}")
         return args
 
     @staticmethod
-    def is_unbuilt_deployment(directory: Path) -> bool:
+    def registers_deployment(directory: Path) -> bool:
         """Check if directory, other than the project root, registers a deployment in its CMakeLists.txt"""
         cmake_file = directory / "CMakeLists.txt"
         if not cmake_file.is_file() or (directory / "settings.ini").is_file():
