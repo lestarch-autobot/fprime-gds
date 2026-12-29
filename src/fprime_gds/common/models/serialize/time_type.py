@@ -20,7 +20,7 @@ time tags sent with serialized data in the fprime architecture.
 import datetime
 import math
 
-from fprime_gds.common.utils.config_manager import ConfigManager
+from fprime_gds.common.utils.config_manager import ConfigManager, ConfigBadTypeException
 from fprime_gds.common.models.serialize import type_base
 
 # Custom Python Modules
@@ -42,6 +42,37 @@ class TimeType(type_base.BaseType):
     another TimeType, these comparisons use the provided compare method. See TimeType.compare for
     a description of this behavior.  See comparison functions at the end.
     """
+
+    # Time bases counted from the Unix epoch unless the configuration says otherwise
+    UNIX_TIME_BASES = ("TB_WORKSTATION_TIME", "TB_SC_TIME")
+    # Constant giving the epoch of a time base: EPOCH_CONSTANT_PREFIX + name of the TimeBase
+    # enum constant, valued as the Unix time of the epoch in whole seconds. Set by the
+    # dictionary (an FPP `dictionary constant`) or with ConfigManager.set_constant.
+    EPOCH_CONSTANT_PREFIX = "TimeBaseEpoch."
+
+    @classmethod
+    def get_epoch(cls, time_base_name: str) -> Optional[int]:
+        """Epoch of a time base, as Unix time in whole seconds
+
+        The epoch is the constant EPOCH_CONSTANT_PREFIX + time_base_name of the ConfigManager
+        when there is one, the Unix epoch for the bases of UNIX_TIME_BASES, and otherwise
+        unknown: times in such a base have no calendar time.
+
+        Args:
+            time_base_name (str): name of the TimeBase enum constant (e.g., "TB_SC_TIME")
+
+        Returns:
+            Unix time of the epoch in seconds, or None when the time base has no known epoch
+        """
+        try:
+            return int(ConfigManager().get_constant(cls.EPOCH_CONSTANT_PREFIX + time_base_name))
+        except ConfigBadTypeException:
+            return 0 if time_base_name in cls.UNIX_TIME_BASES else None
+
+    @property
+    def epoch(self) -> Optional[int]:
+        """Epoch of the time base of this time, see get_epoch"""
+        return self.get_epoch(self.__timeBase.val)
 
     @staticmethod
     def TimeBase(enum_constant: str) -> EnumType:
@@ -135,6 +166,7 @@ class TimeType(type_base.BaseType):
         return {
             "type": self.__repr__(),
             "base": self.timeBase.numeric_value,
+            "epoch": self.epoch,
             "context": self.timeContext,
             "seconds": self.seconds,
             "microseconds": self.useconds,
@@ -321,14 +353,15 @@ class TimeType(type_base.BaseType):
                in. If tz=None, local time zone used. Defaults to None.
         Returns:
             datetime object for the time type or None if the time couldn't
-            be determined.
+            be determined: the time base has no known epoch, see get_epoch.
         """
         dt = None
+        epoch = self.epoch
 
-        if self.__timeBase.val in ["TB_WORKSTATION_TIME", "TB_SC_TIME"]:
+        if epoch is not None:
             # This finds the local time corresponding to the timestamp and
             # timezone object, or local time zone if tz=None
-            dt = datetime.datetime.fromtimestamp(self.__secs.val, tz)
+            dt = datetime.datetime.fromtimestamp(epoch + self.__secs.val, tz)
 
             dt = dt.replace(microsecond=self.__usecs.val)
 
@@ -336,12 +369,14 @@ class TimeType(type_base.BaseType):
 
     def set_datetime(self, dt, time_base: EnumType):
         """
-        Sets the timebase from a datetime object.
+        Sets the timebase from a datetime object. The time is counted from the epoch of the
+        time base, see get_epoch, and from the Unix epoch when the time base has none.
 
         Args:
             dt (datetime): datetime object to read from time.
         """
         total_seconds = (dt - datetime.datetime.fromtimestamp(0)).total_seconds()
+        total_seconds -= self.get_epoch(time_base.val) or 0
         seconds = int(total_seconds)
         useconds = int((total_seconds - seconds) * 1000000)
 

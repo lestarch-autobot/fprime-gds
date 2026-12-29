@@ -1,6 +1,14 @@
+import datetime
 import unittest
 
 from fprime_gds.common.models.serialize.time_type import TimeType
+from fprime_gds.common.utils.config_manager import ConfigManager
+from fprime_gds.flask.json import time_type
+
+UTC = datetime.timezone.utc
+# 1980-01-01T00:00:00Z as Unix time
+EPOCH_1980 = 315532800
+PROC_EPOCH = TimeType.EPOCH_CONSTANT_PREFIX + "TB_PROC_TIME"
 
 
 class TimeTypeTestCases(unittest.TestCase):
@@ -121,6 +129,71 @@ class TimeTypeTestCases(unittest.TestCase):
         assert t3 == 3, "dividing 6 by 1.7 with floor division is 3"
         t3 = 5.5 // self.t15
         assert t3 == 3, "dividing 5.5 by 1.5 with floor division is 3"
+
+
+class TimeBaseEpochTestCases(unittest.TestCase):
+    """Calendar time of a time base comes from its epoch"""
+
+    def tearDown(self):
+        # A constant without a value is an unknown constant
+        ConfigManager().set_constant(PROC_EPOCH, None)
+
+    @staticmethod
+    def time(base):
+        return TimeType(TimeType.TimeBase(base), 0, 86400, 250000)
+
+    def test_unix_bases_count_from_1970(self):
+        for base in ("TB_WORKSTATION_TIME", "TB_SC_TIME"):
+            time = self.time(base)
+            assert time.epoch == 0
+            assert time.get_datetime(UTC) == datetime.datetime(1970, 1, 2, 0, 0, 0, 250000, tzinfo=UTC)
+
+    def test_base_without_epoch_has_no_calendar_time(self):
+        time = self.time("TB_PROC_TIME")
+        assert time.epoch is None
+        assert time.get_datetime(UTC) is None
+        assert time.to_readable(UTC) == "TB_PROC_TIME: 86400.250000s, context=0"
+
+    def test_configured_epoch_gives_calendar_time(self):
+        ConfigManager().set_constant(PROC_EPOCH, EPOCH_1980)
+        time = self.time("TB_PROC_TIME")
+        assert time.epoch == EPOCH_1980
+        assert time.timeBase.val == "TB_PROC_TIME", "the time keeps its time base"
+        assert time.seconds == 86400, "the time keeps its seconds"
+        assert time.get_datetime(UTC) == datetime.datetime(1980, 1, 2, 0, 0, 0, 250000, tzinfo=UTC)
+        assert time.to_readable(UTC) == "1980-01-02T00:00:00.250000+00:00"
+
+    def test_configured_epoch_overrides_unix_default(self):
+        name = TimeType.EPOCH_CONSTANT_PREFIX + "TB_SC_TIME"
+        ConfigManager().set_constant(name, EPOCH_1980)
+        try:
+            assert self.time("TB_SC_TIME").get_datetime(UTC).year == 1980
+        finally:
+            ConfigManager().set_constant(name, None)
+
+    def test_epoch_before_1970(self):
+        ConfigManager().set_constant(PROC_EPOCH, -86400)
+        assert self.time("TB_PROC_TIME").get_datetime(UTC) == datetime.datetime(
+            1970, 1, 1, 0, 0, 0, 250000, tzinfo=UTC
+        )
+
+    def test_set_datetime_counts_from_epoch(self):
+        ConfigManager().set_constant(PROC_EPOCH, EPOCH_1980)
+        local = datetime.datetime.fromtimestamp(EPOCH_1980 + 86400)
+        time = TimeType()
+        time.set_datetime(local, TimeType.TimeBase("TB_PROC_TIME"))
+        assert time.seconds == 86400
+        time.set_datetime(local, TimeType.TimeBase("TB_WORKSTATION_TIME"))
+        assert time.seconds == EPOCH_1980 + 86400
+
+    def test_json_carries_base_and_epoch(self):
+        assert time_type(self.time("TB_PROC_TIME")) == {
+            "base": 1, "epoch": None, "context": 0, "seconds": 86400, "microseconds": 250000
+        }
+        ConfigManager().set_constant(PROC_EPOCH, EPOCH_1980)
+        assert time_type(self.time("TB_PROC_TIME"))["epoch"] == EPOCH_1980
+        assert self.time("TB_PROC_TIME").to_jsonable()["epoch"] == EPOCH_1980
+        assert time_type(self.time("TB_WORKSTATION_TIME"))["epoch"] == 0
 
 
 if __name__ == "__main__":

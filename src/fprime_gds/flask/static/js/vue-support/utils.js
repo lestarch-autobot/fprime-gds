@@ -93,12 +93,13 @@ export function filter(items, matching, ifun) {
 }
 
 /**
- * Get a date object from a given time.
+ * Get a date object from a given time. The time counts from the epoch of its time base, time.epoch, given as Unix
+ * seconds; a time without an epoch is read as Unix time.
  * @param time: time object in fprime time format
  * @return {Date}: Javascript date object
  */
 export function timeToDate(time) {
-    let date = new Date((time.seconds * 1000) + (time.microseconds/1000));
+    let date = new Date(((time.seconds + (time.epoch || 0)) * 1000) + (time.microseconds/1000));
     return date;
 }
 
@@ -109,8 +110,8 @@ export function timeToDate(time) {
  */
 function timeToStringDefault(time) {
     let date = null;
-    // If we have a workstation time, convert it to calendar time
-    if (time.base === 2) {
+    // Convert to calendar time when the time base has a known epoch; workstation time always has one
+    if (time.base === 2 || (time.epoch !== undefined && time.epoch !== null)) {
         date = timeToDate(time);
     }
     // Convert date

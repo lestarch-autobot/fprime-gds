@@ -147,6 +147,7 @@ def time_type(obj):
     assert isinstance(obj, TimeType), "Incorrect type for serialization method"
     return {
         "base": obj.timeBase.numeric_value,
+        "epoch": obj.epoch,
         "context": obj.timeContext,
         "seconds": obj.seconds,
         "microseconds": obj.useconds,
